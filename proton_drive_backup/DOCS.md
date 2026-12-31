@@ -14,9 +14,23 @@ Die sichtbare App-Seite fragt den Status beim Öffnen sofort und dann alle 30 Se
 
 **Letzte Sicherungen** zeigt bis zu 14 bestätigte Proton-Kopien, neueste zuerst. Eine nicht aktuelle oder nicht verfügbare Liste beweist keinen Verlust. Das Backup-Menü von Home Assistant ist der Ort für Sicherungen, Downloads und Wiederherstellung.
 
-Archive liegen in Proton Drive unter `HomeAssistant-Backups/<Installations-ID>/native/archives/<Ablage-ID>/`; die dazugehörigen Inventardateien liegen unter `native/manifests/`. Die 14 Zeilen sind kein Aufbewahrungslimit. Die Anbindung löscht keine Proton-Kopien und übernimmt dort keine automatische Aufbewahrung. Kontrolliere den freien Platz regelmäßig. Je Archiv sind maximal 100 GiB möglich; Upload und Download brauchen vorübergehend ausreichend freien Speicher in der App.
+Einzelne inhaltlich ungültige Manifeste, fehlende Archivdateien oder Ablageordner sowie abweichende Archivkennungen oder Größen werden aus der Liste ausgeschlossen. Bei einer mehrfach vergebenen Backup-ID werden alle mehrdeutigen Kandidaten ausgeblendet. Gesunde Sicherungen bleiben sichtbar; eine Protokollwarnung nennt nur die Anzahl ausgeschlossener Einträge. Anmeldung, Netzwerk, Abbruch, fehlgeschlagene Downloads und lokale Dateifehler lassen weiterhin die gesamte Abfrage fehlschlagen. Ausblenden löscht keine Dateien.
+
+Die Inventarprüfung lädt keine vollständigen Archive herunter. Geprüfte, unveränderte Manifeste können im Arbeitsspeicher wiederverwendet werden; die Archive werden bei jedem Inventarlauf erneut auf Kennung und Größe geprüft. Beliebige beschädigte Archivbytes erkennt die Liste dadurch nicht. Die SHA-256-Prüfung beim Archivdownload bleibt bestehen.
+
+Archive liegen in Proton Drive unter `HomeAssistant-Backups/<Installations-ID>/native/archives/<Ablage-ID>/`; die dazugehörigen Inventardateien liegen unter `native/manifests/`. Die 14 Zeilen sind kein Aufbewahrungslimit. Die Anbindung unterstützt bewusst kein Löschen; auch Aufbewahrungsregeln in Home Assistant entfernen hier keine Proton-Kopien. Kontrolliere den freien Platz regelmäßig. Je Archiv sind maximal 100 GiB möglich; Upload und Download brauchen vorübergehend ausreichend freien Speicher in der App.
 
 Bei mehr als 128 passenden Installationsordnern oder mehr als 1.024 passenden Manifesten kann die vollständige Inventarabfrage fehlschlagen. Diese technischen Grenzen löschen keine Dateien.
+
+Die festgelegte Proton-CLI 0.7.0 löst [Papierkorb-Pfade nur auf einer Ebene](https://github.com/ProtonDriveApps/sdk/blob/cli/v0.7.0/cli/src/cli/paths.ts#L218-L223) auf und sucht dort nach dem [entschlüsselten Namen](https://github.com/ProtonDriveApps/sdk/blob/cli/v0.7.0/cli/src/cli/paths.ts#L267-L274). Endgültiges Löschen lässt sich damit nicht sicher an eine eindeutige Dateikennung binden. Die Anbindung meldet diese Funktion ausdrücklich als nicht unterstützt.
+
+## Eine Proton-Kopie manuell entfernen
+
+1. Behalte eine unabhängig gespeicherte, geprüfte Kopie und den passenden Notfallschlüssel. Pausiere geplante Sicherungen, warte Übertragungen ab, aktualisiere die Liste und prüfe die gewählte Sicherung erneut.
+2. Ordne in Proton Drive genau ein Manifest `native/manifests/ha1-<Backup-ID-Prüfsumme>-<Ablage-ID>.json` zu: `metadata.name`, `metadata.date` und `metadata.backup_id` müssen passen. Die letzten 32 Hex-Zeichen vor `.json` entsprechen genau dem Archivordner `native/archives/<Ablage-ID>/` im selben Installationsordner. Prüfe darin die Datei aus `archive.name` und ihre Größe aus `archive.size`. Bei Zweifeln brich ab.
+3. Verschiebe zuerst nur dieses Manifest, danach nur seine zugeordnete Archivdatei in den Proton-Papierkorb. Aktualisiere die Liste und prüfe die übrigen Sicherungen. Papierkorbeinträge können weiter Speicher belegen; prüfe sie separat, bevor du ausschließlich diese ausgewählten Einträge endgültig entfernst. Nimm geplante Sicherungen anschließend wieder auf.
+
+Die ausführliche Zuordnung steht im [Handbuch](../HANDBUCH.md#eine-bestimmte-proton-kopie-manuell-entfernen).
 
 ## Wiederherstellung und Updates
 

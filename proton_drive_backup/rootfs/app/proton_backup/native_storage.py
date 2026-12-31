@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import stat
 import tempfile
 import uuid
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 from functools import wraps
@@ -33,6 +35,7 @@ _MANIFEST = re.compile(r"ha1-([0-9a-f]{64})-([0-9a-f]{32})\.json")
 _SPOOL_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,126}[A-Za-z0-9_]|[A-Za-z0-9_]")
 _FIELDS = {"addons", "backup_id", "date", "database_included", "extra_metadata",
            "folders", "homeassistant_included", "homeassistant_version", "name", "protected", "size"}
+_LOGGER = logging.getLogger(__name__)
 
 
 class NativeStorageError(RuntimeError):
@@ -52,6 +55,10 @@ class NativeDeleteUnsupported(NativeStorageError):
 
 class NativeAuthenticationRequired(NativeStorageError):
     code = "authentication_required"
+
+
+class _InvalidRecord(NativeStorageError):
+    """One manifest or archive is invalid; the remote inventory was readable."""
 
 
 @dataclass(frozen=True)
@@ -167,6 +174,7 @@ class NativeStorage:
         self._installation_id = installation_id
         self._root = Path(private_root) / "native"
         _require(self._root.is_absolute() and ".." not in self._root.parts)
+        self._manifest_cache = {}
 
     @property
     def installation_id(self):
@@ -191,11 +199,12 @@ class NativeStorage:
                 return True
         return False
 
-    def _info(self, path, cancel, *, size, uid):
+    def _info(self, path, cancel, *, size, uid, revision_uid=None):
         _active(cancel)
         node = self._client._run_node(("filesystem", "info", path, "--json"), cancel=cancel)
         _active(cancel)
         _require(node.kind == "file" and node.path == path and node.size == size and node.uid == uid)
+        _require(revision_uid is None or node.revision_uid == revision_uid)
         return node
 
     def _upload(self, local, remote_dir, size, cancel):
@@ -209,7 +218,7 @@ class NativeStorage:
     @contextmanager
     def _download(self, node, cancel):
         # Only internally generated and validated manifest/archive names reach the CLI.
-        self._info(node.path, cancel, size=node.size, uid=node.uid)
+        self._info(node.path, cancel, size=node.size, uid=node.uid, revision_uid=node.revision_uid)
         with tempfile.TemporaryDirectory(dir=self._private_dir()) as tmp:
             directory = Path(tmp)
             out = self._client._run_json(("filesystem", "download", node.path, directory.as_posix(),
@@ -221,13 +230,10 @@ class NativeStorage:
                                                           for k, v in expected.items()))
             path = directory / node.name
             _require(list(directory.iterdir()) == [path])
-            self._info(node.path, cancel, size=node.size, uid=node.uid)
+            self._info(node.path, cancel, size=node.size, uid=node.uid, revision_uid=node.revision_uid)
             yield path
 
-    def _read_record(self, node, base, match, cancel):
-        _require(node.kind == "file" and 0 < node.size <= _MAX_MANIFEST_BYTES)
-        with self._download(node, cancel) as path, _regular(path, node.size) as stream:
-            doc = json.loads(stream.read(_MAX_MANIFEST_BYTES + 1).decode("utf-8"), object_pairs_hook=_unique)
+    def _validate_record(self, doc, match):
         _require(type(doc) is dict and doc.keys() == {"v", "metadata", "archive"}
                  and type(doc["v"]) is int and doc["v"] == 1 and type(doc["metadata"]) is dict)
         metadata = doc["metadata"]
@@ -239,12 +245,59 @@ class NativeStorage:
                  and _safe_spool_name(a["name"]) and type(a["uid"]) is str
                  and type(a["size"]) is int and a["size"] == metadata["size"]
                  and type(a["sha256"]) is str and _HASH.fullmatch(a["sha256"]))
-        archive = self._info(f"{base}/archives/{match[2]}/{a['name']}", cancel, size=a["size"], uid=a["uid"])
+        return metadata, a
+
+    def _manifest(self, node, match, cancel, *, use_cache):
+        if node.kind != "file" or not 0 < node.size <= _MAX_MANIFEST_BYTES:
+            raise _InvalidRecord()
+        fingerprint = (node.remote, node.revision_uid)
+        cached = self._manifest_cache.get(node.path) if use_cache and node.revision_uid else None
+        if cached is not None and cached[0] == fingerprint:
+            return deepcopy(cached[1])
+        # Transfer, authentication, cancellation and local I/O errors stay fatal.
+        with self._download(node, cancel) as path, _regular(path, node.size) as stream:
+            blob = stream.read(_MAX_MANIFEST_BYTES + 1)
+        try:
+            doc = json.loads(blob.decode("utf-8"), object_pairs_hook=_unique)
+            record = self._validate_record(doc, match)
+        except (NativeStorageError, ValueError, TypeError, RecursionError):
+            raise _InvalidRecord() from None
+        if use_cache and node.revision_uid:
+            self._manifest_cache.pop(node.path, None)
+            # A failed inventory never reaches the final prune. Bound memory
+            # on insertion as well, even across repeated partial failures.
+            if len(self._manifest_cache) >= _MAX_MANIFESTS:
+                self._manifest_cache.pop(next(iter(self._manifest_cache)))
+            self._manifest_cache[node.path] = (fingerprint, deepcopy(record))
+        return record
+
+    def _read_record(self, node, base, match, cancel, *, archive_slots=None):
+        metadata, a = self._manifest(node, match, cancel, use_cache=archive_slots is not None)
+        slot = f"{base}/archives/{match[2]}"
+        path = f"{slot}/{a['name']}"
+        if archive_slots is None:
+            # Targeted reads and retries never use the inventory cache.
+            archive = self._info(path, cancel, size=a["size"], uid=a["uid"])
+        else:
+            if match[2] not in archive_slots:
+                raise _InvalidRecord()
+            archive = next((n for n in self._ls(slot, cancel) if n.name == a["name"]), None)
+            if (archive is None or archive.kind != "file" or archive.path != path
+                    or archive.size != a["size"] or archive.uid != a["uid"]):
+                raise _InvalidRecord()
         return metadata, archive, a["sha256"]
 
     def _records(self, cancel, backup_id=None):
         records = {}
+        conflicts = set()
+        candidate_ids = {}
+        skipped = 0
+        observed = set()
+        listing = backup_id is None
+        _active(cancel)
         if not self._folder_exists("/my-files", "HomeAssistant-Backups", cancel):
+            if listing:
+                self._manifest_cache.clear()
             return records
         installations = [n for n in self._ls(_PARENT, cancel) if n.kind == "folder" and _INSTALL.fullmatch(n.name)]
         _require(len(installations) <= _MAX_INSTALLATIONS)
@@ -252,18 +305,61 @@ class NativeStorage:
         key = _digest_id(backup_id) if backup_id else None
         for install in installations:
             base = f"{install.path}/native"
-            if not self._folder_exists(install.path, "native", cancel) or not self._folder_exists(base, "manifests", cancel):
+            if not self._folder_exists(install.path, "native", cancel):
                 continue
+            children = {n.name: n for n in self._ls(base, cancel)}
+            if "manifests" not in children:
+                continue
+            _require(children["manifests"].kind == "folder")
+            archive_slots = None
+            if listing:
+                archive_slots = set()
+                if "archives" in children:
+                    _require(children["archives"].kind == "folder")
+                    archive_slots = {n.name for n in self._ls(f"{base}/archives", cancel)
+                                     if n.kind == "folder" and _INSTALL.fullmatch(n.name)}
             for node in self._ls(f"{base}/manifests", cancel):
                 match = _MANIFEST.fullmatch(node.name)
                 if match is None or (key and match[1] != key):
                     continue
                 seen += 1
                 _require(seen <= _MAX_MANIFESTS)
-                rec = self._read_record(node, base, match, cancel)
+                observed.add(node.path)
+                if listing:
+                    # The filename already commits to an ID digest. A second
+                    # candidate makes that ID ambiguous even if its archive
+                    # or contents turn out to be invalid.
+                    if match[1] in candidate_ids:
+                        conflicts.add(match[1])
+                        previous_id = candidate_ids[match[1]]
+                        if records.pop(previous_id, None) is not None:
+                            skipped += 1
+                    else:
+                        candidate_ids[match[1]] = None
+                try:
+                    rec = self._read_record(node, base, match, cancel, archive_slots=archive_slots)
+                except _InvalidRecord:
+                    self._manifest_cache.pop(node.path, None)
+                    _active(cancel)
+                    if not listing:
+                        raise
+                    skipped += 1
+                    continue
                 id_ = rec[0]["backup_id"]
-                _require(id_ not in records and (not backup_id or id_ == backup_id))
+                _require(not backup_id or id_ == backup_id)
+                if listing and match[1] in conflicts:
+                    skipped += 1
+                    continue
+                _require(id_ not in records)
                 records[id_] = rec
+                if listing:
+                    candidate_ids[match[1]] = id_
+        _active(cancel)
+        if listing:
+            self._manifest_cache = {path: rec for path, rec in self._manifest_cache.items() if path in observed}
+            if skipped:
+                # Counts only: never expose backup names, paths, metadata or CLI output.
+                _LOGGER.warning("Skipped %d invalid or ambiguous native backup record(s)", skipped)
         return records
 
     def _lookup(self, backup_id, cancel):

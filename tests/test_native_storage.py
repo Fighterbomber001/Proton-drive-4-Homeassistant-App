@@ -3,13 +3,14 @@ import json
 import tempfile
 import unittest
 import uuid
+from unittest.mock import patch
 from pathlib import Path, PurePosixPath
 from threading import Event
 
 import tests
 from tests.test_cli070_contract import sdk_node
 from proton_backup.models import CommandResult
-from proton_backup.proton_cli import ProtonAuthenticationRequired, ProtonDriveClient
+from proton_backup.proton_cli import ProtonAuthenticationRequired, ProtonCliError, ProtonDriveClient, ProtonNetworkError
 
 from proton_backup import native_storage as native
 
@@ -34,6 +35,7 @@ class MemoryDrive:
         self.stop_after_archive = False
         self.stop_after_list = False
         self.authentication_required = False
+        self.fail_on = None
 
     def put(self, key, data):
         assert key not in self.entries
@@ -48,6 +50,10 @@ class MemoryDrive:
         self.calls.append((op, src))
         if self.authentication_required:
             raise ProtonAuthenticationRequired("session unavailable")
+        if self.fail_on == (op, src):
+            raise ProtonNetworkError("connection unavailable")
+        if op in ("info", "download", "list") and src != "/my-files" and src not in self.entries:
+            raise ProtonCliError("node unavailable")
         if op == "list":
             assert src == "/my-files" or self.entries[src][0]["type"] == "folder"
             result = [node for key, (node, _) in self.entries.items() if str(PurePosixPath(key).parent) == src]
@@ -98,6 +104,24 @@ class NativeStorageTests(unittest.TestCase):
 
     def archive(self):
         return next(key for key, (_, data) in self.fs.entries.items() if "/archives/" in key and data is not None)
+
+    def manifest(self):
+        return next(key for key in self.fs.entries if key.endswith(".json"))
+
+    def upload_second(self):
+        metadata = dict(META, backup_id="healthy-second", name="Healthy second backup")
+        self.store.upload_backup(metadata["backup_id"], metadata, self.path, self.cancel)
+        return metadata
+
+    def change_manifest(self, change):
+        manifest = self.manifest()
+        node, data = self.fs.entries[manifest]
+        doc = json.loads(data)
+        change(doc)
+        data = json.dumps(doc).encode()
+        node["activeRevision"]["claimedSize"] = len(data)
+        node["activeRevision"]["uid"] = uuid.uuid4().hex
+        self.fs.entries[manifest] = (node, data)
 
     def test_new_installation_can_discover_and_restore_exact_bytes(self):
         self.assertEqual(self.store.list_backups(self.cancel), [])
@@ -185,9 +209,162 @@ class NativeStorageTests(unittest.TestCase):
         manifest = next(k for k in self.fs.entries if k.endswith(".json"))
         self.fs.entries[manifest][0]["activeRevision"]["claimedSize"] = 999999
         self.fs.calls.clear()
+        with self.assertLogs("proton_backup.native_storage", level="WARNING"):
+            self.assertEqual(self.store.list_backups(self.cancel), [])
+        self.assertFalse(any(op == "download" for op, _ in self.fs.calls))
+
+    def test_missing_archive_does_not_hide_healthy_backup(self):
+        self.upload()
+        archive = self.archive()
+        healthy = self.upload_second()
+        del self.fs.entries[archive]
+        with self.assertLogs("proton_backup.native_storage", level="WARNING") as logs:
+            self.assertEqual(self.store.list_backups(self.cancel), [healthy])
+        self.assertNotIn(ID, " ".join(logs.output))
+        self.assertEqual(self.store.download_backup(healthy["backup_id"], self.cancel).path.read_bytes(), DATA)
+
+    def test_missing_archive_folder_does_not_hide_healthy_backup(self):
+        self.upload()
+        archive = self.archive()
+        healthy = self.upload_second()
+        del self.fs.entries[archive]
+        del self.fs.entries[str(PurePosixPath(archive).parent)]
+        with self.assertLogs("proton_backup.native_storage", level="WARNING"):
+            self.assertEqual(self.store.list_backups(self.cancel), [healthy])
+
+    def test_invalid_manifest_does_not_hide_healthy_backup(self):
+        self.upload()
+        manifest = self.manifest()
+        healthy = self.upload_second()
+        node, _ = self.fs.entries[manifest]
+        node["activeRevision"]["claimedSize"] = 1
+        self.fs.entries[manifest] = (node, b"{")
+        with self.assertLogs("proton_backup.native_storage", level="WARNING"):
+            self.assertEqual(self.store.list_backups(self.cancel), [healthy])
+
+    def test_invalid_metadata_does_not_hide_healthy_backup(self):
+        self.upload()
+        healthy = self.upload_second()
+        self.change_manifest(lambda doc: doc["metadata"].update(size=True))
+        with self.assertLogs("proton_backup.native_storage", level="WARNING"):
+            self.assertEqual(self.store.list_backups(self.cancel), [healthy])
+
+    def test_archive_replacement_does_not_hide_healthy_backup(self):
+        self.upload()
+        archive = self.archive()
+        healthy = self.upload_second()
+        self.fs.entries[archive][0]["uid"] = "replacement"
+        with self.assertLogs("proton_backup.native_storage", level="WARNING"):
+            self.assertEqual(self.store.list_backups(self.cancel), [healthy])
+
+    def test_ambiguous_backup_id_hides_both_candidates_not_other_backups(self):
+        self.upload()
+        manifest, archive = self.manifest(), self.archive()
+        healthy = self.upload_second()
+        nonce = "c" * 32
+        duplicate_manifest = manifest.rsplit("-", 1)[0] + "-" + nonce + ".json"
+        duplicate_slot = str(PurePosixPath(archive).parent.parent / nonce)
+        self.fs.put(duplicate_slot, None)
+        self.fs.entries[duplicate_slot + "/" + PurePosixPath(archive).name] = self.fs.entries[archive]
+        self.fs.put(duplicate_manifest, self.fs.entries[manifest][1])
+        with self.assertLogs("proton_backup.native_storage", level="WARNING"):
+            self.assertEqual(self.store.list_backups(self.cancel), [healthy])
+        with self.assertRaises(native.NativeStorageError):
+            self.store.get_backup(ID, self.cancel)
+
+    def test_network_failure_during_manifest_read_is_not_empty_inventory(self):
+        self.upload()
+        self.fs.fail_on = ("download", self.manifest())
         with self.assertRaises(native.NativeStorageError):
             self.store.list_backups(self.cancel)
+
+    def test_warm_inventory_does_not_redownload_unchanged_manifests(self):
+        self.upload()
+        healthy = self.upload_second()
+        self.assertEqual(self.store.list_backups(self.cancel), [META, healthy])
+        self.fs.calls.clear()
+        self.assertEqual(self.store.list_backups(self.cancel), [META, healthy])
         self.assertFalse(any(op == "download" for op, _ in self.fs.calls))
+        self.assertTrue(any("/archives/" in src for _, src in self.fs.calls))
+
+    def test_cache_checks_archive_existence_on_every_inventory(self):
+        self.upload()
+        healthy = self.upload_second()
+        self.store.list_backups(self.cancel)
+        del self.fs.entries[self.archive()]
+        with self.assertLogs("proton_backup.native_storage", level="WARNING"):
+            self.assertEqual(self.store.list_backups(self.cancel), [healthy])
+
+    def test_same_size_manifest_revision_change_invalidates_cache(self):
+        self.upload()
+        self.store.list_backups(self.cancel)
+        manifest = self.manifest()
+        node, data = self.fs.entries[manifest]
+        changed = data.replace(b"My backup", b"My BACKUP")
+        self.assertEqual(len(changed), len(data))
+        node["activeRevision"]["uid"] = uuid.uuid4().hex
+        self.fs.entries[manifest] = (node, changed)
+        self.assertEqual(self.store.list_backups(self.cancel), [dict(META, name="My BACKUP")])
+
+    def test_manifest_without_revision_is_never_cached(self):
+        self.upload()
+        manifest = self.manifest()
+        self.fs.entries[manifest][0]["activeRevision"].pop("uid")
+        self.store.list_backups(self.cancel)
+        self.fs.calls.clear()
+        self.assertEqual(self.store.list_backups(self.cancel), [META])
+        self.assertIn(("download", manifest), self.fs.calls)
+
+    def test_removed_manifest_is_not_returned_from_cache(self):
+        self.upload()
+        healthy = self.upload_second()
+        self.store.list_backups(self.cancel)
+        del self.fs.entries[self.manifest()]
+        self.assertEqual(self.store.list_backups(self.cancel), [healthy])
+
+    def test_caller_cannot_mutate_cached_metadata(self):
+        self.upload()
+        [metadata] = self.store.list_backups(self.cancel)
+        metadata["addons"][0]["slug"] = "caller-change"
+        self.assertEqual(self.store.list_backups(self.cancel), [META])
+
+    def test_restore_does_not_trust_inventory_cache(self):
+        self.upload()
+        self.store.list_backups(self.cancel)
+        self.fs.calls.clear()
+        self.assertEqual(self.store.download_backup(ID, self.cancel).path.read_bytes(), DATA)
+        self.assertIn(("download", self.manifest()), self.fs.calls)
+
+    def test_failed_inventory_cannot_accumulate_unbounded_manifest_cache(self):
+        self.upload()
+        original_manifest = self.manifest()
+        data = self.fs.entries[original_manifest][1]
+        base = str(PurePosixPath(original_manifest).parent.parent)
+        previous = original_manifest
+        with patch.object(native, "_MAX_MANIFESTS", 2):
+            for attempt in range(5):
+                nonce = f"{attempt + 1:032x}"
+                manifest = original_manifest.rsplit("-", 1)[0] + "-" + nonce + ".json"
+                slot = f"{base}/archives/{nonce}"
+                del self.fs.entries[previous]
+                self.fs.put(manifest, data)
+                self.fs.put(slot, None)
+                self.fs.fail_on = ("list", slot)
+                with self.assertRaises(native.NativeStorageError):
+                    self.store.list_backups(self.cancel)
+                self.assertLessEqual(len(self.store._manifest_cache), 2)
+                previous = manifest
+
+    def test_duplicate_manifest_with_missing_archive_is_still_ambiguous(self):
+        self.upload()
+        manifest = self.manifest()
+        healthy = self.upload_second()
+        duplicate = manifest.rsplit("-", 1)[0] + "-" + "c" * 32 + ".json"
+        self.fs.put(duplicate, self.fs.entries[manifest][1])
+        with self.assertLogs("proton_backup.native_storage", level="WARNING"):
+            self.assertEqual(self.store.list_backups(self.cancel), [healthy])
+        with self.assertRaises(native.NativeStorageError):
+            self.store.get_backup(ID, self.cancel)
 
     def test_manifest_cannot_direct_a_lookup_to_another_file_or_local_device(self):
         self.upload()

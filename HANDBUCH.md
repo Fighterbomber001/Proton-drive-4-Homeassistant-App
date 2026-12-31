@@ -35,6 +35,10 @@ Die sichtbare App-Seite fragt den Status beim Öffnen sofort ab, danach alle 30 
 
 Steht dort **Liste nicht aktuell**, zeigt die App den zuletzt bestätigten Stand, sofern er vorliegt. Eine nicht aktuelle, nicht verfügbare oder gerade ladende Liste ist kein Nachweis für gelöschte oder fehlende Sicherungen.
 
+Bei einer vollständigen Inventarprüfung bleiben gesunde Sicherungen sichtbar, wenn einzelne Manifeste inhaltlich ungültig sind, ihre Archivdatei oder ihr Ablageordner fehlt oder Archivkennung und Größe nicht zum Manifest passen. Mehrdeutige Einträge mit derselben Backup-ID werden gemeinsam ausgeblendet. Eine Warnung im App-Protokoll nennt nur die Anzahl ausgeschlossener Einträge. Fehler bei Anmeldung, Verbindung, Abbruch, Download oder lokalem Dateizugriff lassen weiterhin die gesamte Abfrage fehlschlagen. Ausgeblendete Einträge werden dadurch nicht gelöscht.
+
+Die Liste prüft die Archive bei jedem Inventarlauf anhand ihrer Kennung und Größe, lädt sie aber nicht vollständig herunter. Bereits geprüfte, unveränderte Manifeste können bis zum App-Neustart im Arbeitsspeicher wiederverwendet werden. Eine Liste erkennt deshalb keine beliebige Beschädigung der Archivbytes. Die SHA-256-Prüfung erfolgt weiterhin beim Archivdownload.
+
 ## Ablage und Aufbewahrung in Proton Drive
 
 ```text
@@ -50,7 +54,16 @@ HomeAssistant-Backups/
 
 Ein Manifest ordnet dem Backup das Archiv mit seinem Dateinamen, seiner Größe und seiner SHA-256-Prüfsumme zu. Die TAR-Datei ist das eigentliche Backup. Ordner- und Dateinamen werden intern vergeben und können vom Anzeigenamen der Sicherung abweichen. Verschiebe oder ändere diese Dateien nicht. Ein abgebrochener Upload kann Archivdateien ohne bestätigtes Manifest hinterlassen.
 
-Die **14 Zeilen** begrenzen nur die App-Anzeige. Diese Anbindung unterstützt **kein Löschen von Proton-Kopien** aus Home Assistant und keine automatische Aufbewahrungsregel in Proton Drive. Prüfe daher regelmäßig den verfügbaren Speicher. Bei sehr großen Beständen gelten außerdem technische Inventargrenzen: Werden mehr als 128 passende Installationsordner oder mehr als 1.024 passende Manifeste in einer vollständigen Inventarabfrage gefunden, kann die Abfrage fehlschlagen. Das ist weder eine Aufbewahrungsregel noch ein Löschvorgang.
+Die **14 Zeilen** begrenzen nur die App-Anzeige. Diese Anbindung unterstützt bewusst **kein Löschen von Proton-Kopien** aus Home Assistant. Auch Aufbewahrungsregeln in Home Assistant entfernen hier keine Sicherungen. Prüfe regelmäßig den verfügbaren Proton-Speicher. Bei sehr großen Beständen gelten außerdem technische Inventargrenzen: Werden mehr als 128 passende Installationsordner oder mehr als 1.024 passende Manifeste in einer vollständigen Inventarabfrage gefunden, kann die Abfrage fehlschlagen. Diese Grenzen lösen keinen Löschvorgang aus.
+
+Die App verwendet die festgelegte Proton-CLI 0.7.0. Deren [Papierkorb-Auflösung](https://github.com/ProtonDriveApps/sdk/blob/cli/v0.7.0/cli/src/cli/paths.ts#L218-L223) akzeptiert nur eine Ebene und wählt Einträge nach ihrem [entschlüsselten Namen](https://github.com/ProtonDriveApps/sdk/blob/cli/v0.7.0/cli/src/cli/paths.ts#L267-L274). Ein endgültiger Löschbefehl lässt sich dort nicht sicher an die eindeutige Dateikennung binden. Die Anbindung meldet Löschen deshalb ausdrücklich als nicht unterstützt.
+
+### Eine bestimmte Proton-Kopie manuell entfernen
+
+1. Behalte eine unabhängig gespeicherte, geprüfte Kopie der benötigten Sicherung und ihren passenden Notfallschlüssel. Pausiere geplante Sicherungen und warte laufende Übertragungen ab. Aktualisiere anschließend die Sicherungsliste und prüfe erneut, welche Proton-Kopie du entfernen möchtest. Melde dich direkt bei Proton Drive an.
+2. Öffne das zugehörige Manifest unter `HomeAssistant-Backups/<Installations-ID>/native/manifests/`. Der Dateiname hat die Form `ha1-<Backup-ID-Prüfsumme>-<Ablage-ID>.json`. Vergleiche `metadata.name`, `metadata.date` und `metadata.backup_id` mit der gewählten Sicherung. Die letzten 32 Hex-Zeichen vor `.json` sind genau die Ablage-ID des Archivordners unter `native/archives/<Ablage-ID>/`. Im selben Installationsordner muss darin die Datei aus `archive.name` mit der Größe `archive.size` liegen. Bei einer unklaren Zuordnung brich die Bereinigung ab.
+3. Verschiebe zuerst nur dieses Manifest in den Proton-Papierkorb. Entferne danach nur die zugehörige Archivdatei aus dem gerade zugeordneten Ablageordner. Andere Manifeste, Archivdateien und Ordner bleiben erhalten. Die Reihenfolge verhindert, dass ein veröffentlichter Inventareintrag auf ein absichtlich entferntes Archiv zeigt. Ein unterbrochener Vorgang kann ein Archiv ohne Manifest hinterlassen.
+4. Aktualisiere die Liste in Home Assistant und prüfe, ob die übrigen Sicherungen weiterhin vorhanden sind. Proton-Papierkorbeinträge können weiter Speicher belegen; prüfe sie separat direkt in Proton Drive, bevor du ausschließlich die eben ausgewählten Einträge endgültig entfernst. Nimm geplante Sicherungen danach wieder auf.
 
 ## Download und Wiederherstellung erproben
 
