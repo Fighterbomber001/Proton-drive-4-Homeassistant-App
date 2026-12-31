@@ -1,0 +1,68 @@
+name: Publish 1.0.1
+on:
+  push:
+    branches: ['publish/v1.0.1']
+
+permissions: {}
+
+jobs:
+  publish:
+    if: github.repository == 'Fighterbomber001/Proton-drive-4-Homeassistant-App' && github.event.created == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      PROJECT: 'Fighterbomber001/Proton-drive-4-Homeassistant-App'
+      TARGET: 'd2cd3f9a79831cca78a03d4d1950fcb430367c2d'
+      TREE: 'f731aa2e313672d778ca680905b45527bdcbc01e'
+      PACKAGE: 'Proton-Drive-Backup-App-1.0.1.zip'
+    steps:
+      - name: Verify the tested main commit and archive its exact source tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --quiet source
+          git -C source fetch --quiet --no-tags --depth=1 "https://github.com/$PROJECT.git" refs/heads/main
+          test "$(git -C source rev-parse FETCH_HEAD)" = "$TARGET"
+          test "$(git -C source rev-parse 'FETCH_HEAD^{tree}')" = "$TREE"
+          git -C source archive --format=zip --prefix="Proton-Drive-Backup-App-1.0.1/" "$TARGET" > "$PACKAGE"
+          unzip -tq "$PACKAGE"
+          sha256sum "$PACKAGE" | tee "$PACKAGE.sha256"
+          cat > notes.md <<'END_OF_NOTES'
+          **Fehlt ein Archiv in Proton Drive, bleiben die übrigen Sicherungen sichtbar.** Die App überspringt einzelne ungültige Einträge. Sie meldet die Anzahl der ausgelassenen Einträge ohne Namen oder Pfade. Vorhandene Sicherungen und Manifeste müssen für das Update nicht geändert werden.
+
+          [App im Home-Assistant-App-Store einrichten](https://github.com/Fighterbomber001/Proton-drive-4-Homeassistant-App/blob/v1.0.1/HANDBUCH.md#installation-und-kopplung) · [Passende Integration](https://github.com/Fighterbomber001/Proton-drive-4-Homeassistant)
+
+          ### Was die Codeprüfung ergeben hat
+
+          - Fehlende Archive, ungültige Manifeste und ausgetauschte Archivkennungen betreffen nur den jeweiligen Eintrag. Bei doppelten Backup-Kennungen werden alle mehrdeutigen Treffer ausgeblendet. Anmelde-, Netzwerk- und Übertragungsfehler werden weiterhin gemeldet.
+          - Ein Zwischenspeicher im Arbeitsspeicher hält höchstens 1.024 gültige Manifeste. Die App verwendet sie nur bei bekannter und unveränderter Revision erneut. Sie prüft bei jeder Abfrage, ob die Archivdatei existiert und Kennung und Größe stimmen.
+          - Bei 14 Testarchiven waren es zuvor 61 CLI-Aufrufe und 14 Manifestdownloads pro Liste. Die erste neue Abfrage brauchte 62 Aufrufe und 14 Downloads. Bei weiteren unveränderten Abfragen genügten 20 Aufrufe ohne Manifestdownloads. Die Messung zählt Aufrufe und macht keine Aussage zur tatsächlichen Übertragungszeit.
+          - Gezielte Abfragen und Archivdownloads umgehen den Zwischenspeicher. Beim Download prüft die App weiterhin die tatsächliche Größe und die SHA-256-Prüfsumme.
+
+          ### Tests
+
+          Unter [Linux mit Python 3.12 und 3.14](https://github.com/Fighterbomber001/Proton-drive-4-Homeassistant-App/actions/runs/52927190304) bestanden jeweils 462 von 464 Tests. Zwei plattformspezifische Fälle wurden je Lauf übersprungen. Der unter Windows durch Git-Bash blockierte Starttest bestand in beiden Linux-Läufen. 16 neue Tests decken unter anderem gemischte Sicherungslisten, doppelte Kennungen und Änderungen am Zwischenspeicher ab.
+
+          ### Aufbewahrung und Wiederherstellung
+
+          Home Assistant löscht über diese Anbindung keine Kopien in Proton Drive. Die Proton-CLI 0.7.0 wählt bei gleichnamigen Papierkorbeinträgen den ersten Treffer aus. Deshalb bleibt das automatische Löschen gesperrt. Die 14 Zeilen im Dashboard begrenzen nur die Anzeige. Prüfe den freien Speicher regelmäßig. Das [Handbuch zur manuellen Bereinigung](https://github.com/Fighterbomber001/Proton-drive-4-Homeassistant-App/blob/v1.0.1/HANDBUCH.md#eine-bestimmte-proton-kopie-manuell-entfernen) erklärt, wie du ein einzelnes Manifest und das passende Archiv zuordnest.
+
+          Die Tests verwendeten Beispieldaten und lokale Testdienste. Ein Imagebau für Home Assistant OS, ein Transfer mit einem echten Proton-Konto und die vollständige Systemwiederherstellung wurden nicht erprobt. Bewahre den Notfallschlüssel und eine weitere Sicherung getrennt auf.
+
+          [Prüfbericht mit Quellen und allen Befunden](https://github.com/Fighterbomber001/Proton-drive-4-Homeassistant-App/blob/v1.0.1/docs/review-2026-12-30.md) · [Änderungen an der App](https://github.com/Fighterbomber001/Proton-drive-4-Homeassistant-App/pull/2) · [Änderungen an der Integration](https://github.com/Fighterbomber001/Proton-drive-4-Homeassistant/pull/2)
+
+          Das ZIP-Paket enthält den vollständigen Quellstand der App einschließlich Dokumentation und Tests. Die zugehörige SHA-256-Prüfsumme steht in der Datei mit der Endung `.sha256`.
+          END_OF_NOTES
+      - name: Publish the verified source package and notes for v1.0.1
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$PROJECT/commits/main" --jq .sha)" = "$TARGET"
+          tag="$(git -C source ls-remote --tags "https://github.com/$PROJECT.git" refs/tags/v1.0.1)"
+          test -z "$tag"
+          sha256sum --check "$PACKAGE.sha256"
+          gh release create v1.0.1 "$PACKAGE" "$PACKAGE.sha256" --repo "$PROJECT" --target "$TARGET" --title 'Proton Drive Backup 1.0.1 – App für Home Assistant OS' --notes-file notes.md
