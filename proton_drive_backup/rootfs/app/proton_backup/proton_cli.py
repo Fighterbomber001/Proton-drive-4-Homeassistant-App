@@ -128,6 +128,7 @@ class FinalListing:
 class _Node:
     remote: RemoteFile
     kind: str
+    revision_uid: str | None = None
 
     @property
     def uid(self) -> str:
@@ -849,10 +850,16 @@ def _parse_sdk_node(value: object, path: str) -> _Node:
         if not isinstance(revision, dict) or "claimedSize" not in revision:
             raise ProtonCliError("Unable to validate file revision")
         size = revision["claimedSize"]
-    return _parse_node_value({
+    node = _parse_node_value({
         "uid": value.get("uid"), "name": _sdk_name(value), "path": path,
         "type": kind, "size": size, "modified_at": value.get("modificationTime"),
     })
+    # Revision IDs are opaque and are used only as cache validators, never paths.
+    revision_uid = value.get("activeRevision", {}).get("uid") if kind == "file" else None
+    if not (type(revision_uid) is str and 0 < len(revision_uid) <= 512
+            and all(ord(c) >= 32 and ord(c) != 127 for c in revision_uid)):
+        revision_uid = None
+    return _Node(node.remote, node.kind, revision_uid)
 
 
 def _parse_node(output: str) -> _Node:
