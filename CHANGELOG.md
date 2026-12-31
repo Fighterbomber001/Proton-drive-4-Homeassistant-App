@@ -1,3 +1,9 @@
+# 1.0.2
+
+- Der pink-lila Ordner von [Proton Drive](https://proton.me/drive) ist wieder im App-Store, in der App-Liste und auf der App-Seite zu sehen.
+- Das Symbol im Backup-Menü wird mit der Integration 1.0.2 aktualisiert.
+- Ein zusätzlicher Test prüft die Sicherungsliste nach einer Änderung an einem bereits eingelesenen Manifest. Eine beschädigte Fassung darf andere Sicherungen nicht verdecken. Nach der Reparatur muss der Eintrag wieder erscheinen.
+
 # 1.0.1
 
 - Einzeln beschädigte Inventareinträge und fehlende oder ausgetauschte Archive

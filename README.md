@@ -4,7 +4,11 @@ Diese App verbindet Home Assistant mit deinem Proton Drive. Sie meldet dich bei 
 
 [Zum Handbuch](HANDBUCH.md) · [Integration für das Backup-Menü](https://github.com/Fighterbomber001/Proton-drive-4-Homeassistant)
 
-## Neu in Version 1.0.1
+## Neu in Version 1.0.2
+
+Im App-Store und auf der App-Seite siehst du wieder den pink-lila Ordner von [Proton Drive](https://proton.me/drive). Im Backup-Menü liefert die [Integration ab 1.0.2](https://github.com/Fighterbomber001/Proton-drive-4-Homeassistant) das gleiche Symbol. Deine bisherige Kopplung bleibt erhalten.
+
+## Änderungen in Version 1.0.1
 
 Fehlt ein Archiv in Proton Drive oder ist ein einzelner Eintrag ungültig, bleiben die übrigen Sicherungen sichtbar. Bei erneuten Abfragen lädt die App unveränderte Manifeste mit bekannter Revision nur einmal herunter.
 
