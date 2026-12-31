@@ -295,6 +295,24 @@ class NativeStorageTests(unittest.TestCase):
         with self.assertLogs("proton_backup.native_storage", level="WARNING"):
             self.assertEqual(self.store.list_backups(self.cancel), [healthy])
 
+    def test_corrupt_new_revision_is_skipped_until_repaired(self):
+        self.upload()
+        healthy = self.upload_second()
+        self.assertEqual(self.store.list_backups(self.cancel), [META, healthy])
+
+        # A cached copy must not hide a later invalid revision of the same size.
+        manifest = self.manifest()
+        node, original = self.fs.entries[manifest]
+        node["activeRevision"]["uid"] = uuid.uuid4().hex
+        self.fs.entries[manifest] = (node, b"!" + original[1:])
+        with self.assertLogs("proton_backup.native_storage", level="WARNING"):
+            self.assertEqual(self.store.list_backups(self.cancel), [healthy])
+        self.assertEqual(self.store.download_backup(healthy["backup_id"], self.cancel).path.read_bytes(), DATA)
+
+        node["activeRevision"]["uid"] = uuid.uuid4().hex
+        self.fs.entries[manifest] = (node, original)
+        self.assertEqual(self.store.list_backups(self.cancel), [META, healthy])
+
     def test_same_size_manifest_revision_change_invalidates_cache(self):
         self.upload()
         self.store.list_backups(self.cancel)

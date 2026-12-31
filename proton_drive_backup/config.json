@@ -1,6 +1,6 @@
 {
   "name": "Proton Drive Backup",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "slug": "proton_drive_backup",
   "url": "https://github.com/Fighterbomber001/Proton-drive-4-Homeassistant-App",
   "description": "Lädt fertige Home-Assistant-Backups sicher zu Proton Drive hoch",

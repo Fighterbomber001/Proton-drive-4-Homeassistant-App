@@ -1,3 +1,7 @@
+# 1.0.2
+
+- Das frühere pink-lila Ordnersymbol von [Proton Drive](https://proton.me/drive) ist wieder da. Eine erneute Kopplung ist dafür nicht nötig.
+
 # 1.0.1
 
 - Defekte Inventareinträge und fehlende Archive blockieren intakte Sicherungen
